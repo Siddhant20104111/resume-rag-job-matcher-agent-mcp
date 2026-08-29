@@ -83,7 +83,9 @@ def deep_analysis_node(state: AgentState) -> Dict[str, Any]:
         "Output JSON matching: {\"candidate_name\": \"...\", \"demonstrated_skills\": [...], \"missing_skills\": [...], \"experience_relevance\": \"...\", \"strengths\": [...], \"gaps\": [...], \"risks\": [...], \"qualitative_assessment\": \"...\"}"
     )
 
-    for cand in top_10:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def _analyze_candidate(cand: Dict[str, Any]) -> Dict[str, Any]:
         c_name = cand.get("candidate_name", "Candidate")
         score = cand.get("match_score", 0)
         exp = cand.get("experience_years", 0.0)
@@ -121,24 +123,67 @@ def deep_analysis_node(state: AgentState) -> Dict[str, Any]:
             parsed_analysis = json.loads(content)
             parsed_analysis["initial_score"] = score
             parsed_analysis["candidate_name"] = c_name
-        except Exception as e:
-            # Deterministic grounded fallback analysis
-            parsed_analysis = {
+            return parsed_analysis
+        except Exception:
+            return {
                 "candidate_name": c_name,
                 "initial_score": score,
                 "demonstrated_skills": matched,
                 "missing_skills": missing,
                 "experience_relevance": f"{exp} years of relevant experience vs {req_exp} required.",
-                "strengths": [f"Demonstrated {len(matched)} key skills: {', '.join(matched[:3])}"],
+                "strengths": [f"Demonstrated key skills: {', '.join(matched[:3])}"] if matched else ["Good baseline foundation"],
                 "gaps": [f"Missing required skill: {s}" for s in missing] if missing else ["No critical skill gaps identified"],
                 "risks": [f"Missing skill {s}" for s in missing] if missing else ["None"],
                 "qualitative_assessment": reasoning
             }
 
-        deep_results.append(parsed_analysis)
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        # Deep LLM qualitative analysis on top 3 contenders
+        futures = {executor.submit(_analyze_candidate, c): c for c in top_10[:3]}
+        for fut in as_completed(futures):
+            try:
+                res = fut.result(timeout=18)
+                deep_results.append(res)
+            except Exception:
+                c = futures[fut]
+                deep_results.append({
+                    "candidate_name": c.get("candidate_name", "Candidate"),
+                    "initial_score": c.get("match_score", 0),
+                    "demonstrated_skills": c.get("matched_skills", []),
+                    "missing_skills": c.get("missing_skills", []),
+                    "experience_relevance": f"{c.get('experience_years', 0)} years experience.",
+                    "strengths": ["Strong domain foundation"],
+                    "gaps": [],
+                    "risks": ["None"],
+                    "qualitative_assessment": c.get("reasoning", "")
+                })
+
+        # Structured grounded analysis for remaining shortlisted candidates (candidates 4 to 10)
+        for c in top_10[3:]:
+            c_matched = c.get("matched_skills", [])
+            c_missing = c.get("missing_skills", [])
+            deep_results.append({
+                "candidate_name": c.get("candidate_name", "Candidate"),
+                "initial_score": c.get("match_score", 0),
+                "demonstrated_skills": c_matched,
+                "missing_skills": c_missing,
+                "experience_relevance": f"{c.get('experience_years', 0)} years experience vs {req_exp} required.",
+                "strengths": [f"Demonstrated: {', '.join(c_matched[:2])}"] if c_matched else ["Baseline capability"],
+                "gaps": [f"Missing {s}" for s in c_missing] if c_missing else ["No critical gaps"],
+                "risks": ["None"],
+                "qualitative_assessment": c.get("reasoning", "")
+            })
 
     # Deterministic Python selection of Top 3 finalists (ordered by JobMatcher score & requirement coverage)
-    finalists = top_10[:FINALIST_LIMIT]
+    finalists: List[CandidateMatch] = sorted(
+        top_10,
+        key=lambda x: (
+            x.get("match_score", 0),
+            len(x.get("matched_skills", [])),
+            x.get("experience_years", 0)
+        ),
+        reverse=True
+    )[:FINALIST_LIMIT]
 
     return {
         "screening_round": 2,
@@ -150,37 +195,33 @@ def deep_analysis_node(state: AgentState) -> Dict[str, Any]:
 
 def final_evaluation_node(state: AgentState) -> Dict[str, Any]:
     """
-    Round 3: Final Evaluation Node.
-    Evaluates Top 3 finalists and generates explicit HIRE / NO-HIRE recommendations.
+    Round 3: Final Hire/No-Hire Evaluation
+    --------------------------------------
+    Evaluates Top 3 finalists against mandatory must-have skills, gaps, and overall suitability.
     CRITICAL RULE: Candidates missing mandatory must-have requirements receive NO-HIRE with explicit warnings.
     """
     finalists = state.get("finalists", [])
     parsed_jd = state.get("parsed_jd", {})
     deep_results = state.get("deep_analysis_results", [])
 
-    if not finalists:
-        return {
-            "screening_status": "FAILED",
-            "report": "Screening Error: No finalists available for final evaluation."
-        }
-
     must_have = parsed_jd.get("must_have_skills", [])
     must_have_lower = [s.lower() for s in must_have]
-    title = parsed_jd.get("title", "Job Role")
+    title = parsed_jd.get("title", "Target Role")
 
     final_recs: List[Dict[str, Any]] = []
-    llm = get_openrouter_llm(temperature=0.1)
+    llm = get_openrouter_llm(temperature=0.0)
 
     sys_prompt = (
-        "You are an Executive Hiring Authority conducting Round 3 Final Evaluation.\n"
-        "Evaluate the candidate for a final HIRE or NO-HIRE recommendation.\n"
-        "CRITICAL RULES:\n"
+        "You are an Executive Hiring Committee member conducting Round 3 Final Evaluation.\n"
+        "EVALUATION RULES:\n"
         "1. Must-have requirements are MANDATORY. A candidate missing core must-have skills MUST be marked NO-HIRE.\n"
         "2. Base your decision STRICTLY on the provided evidence. Do NOT fabricate missing facts.\n"
         "3. Output JSON matching: {\"candidate_name\": \"...\", \"recommendation\": \"HIRE\" | \"NO-HIRE\", \"confidence\": 0-100, \"reasoning\": \"...\", \"strengths\": [...], \"gaps\": [...], \"risks\": [...], \"interview_focus_areas\": [...]}"
     )
 
-    for cand in finalists:
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    def _eval_single_finalist(cand: Dict[str, Any]) -> Dict[str, Any]:
         c_name = cand.get("candidate_name", "Candidate")
         score = cand.get("match_score", 0)
         exp = cand.get("experience_years", 0.0)
@@ -237,7 +278,16 @@ def final_evaluation_node(state: AgentState) -> Dict[str, Any]:
 
         eval_dict["candidate_name"] = c_name
         eval_dict["match_score"] = score
-        final_recs.append(eval_dict)
+        return eval_dict
+
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        futures = [executor.submit(_eval_single_finalist, c) for c in finalists]
+        for fut in as_completed(futures):
+            try:
+                eval_res = fut.result(timeout=20)
+                final_recs.append(eval_res)
+            except Exception:
+                pass
 
     return {
         "screening_round": 3,

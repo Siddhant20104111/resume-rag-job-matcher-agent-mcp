@@ -195,13 +195,13 @@ def run_agent(user_message: str, thread_id: str = "default_session") -> Dict[str
 
     t = threading.Thread(target=_invoke_in_thread, daemon=True)
     t.start()
-    t.join(timeout=180)  # 3-minute hard timeout
+    t.join(timeout=300)  # 5-minute timeout for multi-round LLM workflows
 
     if t.is_alive():
-        # Thread timed out
+        print("[run_agent TIMEOUT] Agent thread timed out.", flush=True)
         return {
             "raw_jd": user_message,
-            "report": "⚠️ Agent timed out after 3 minutes. The LLM API may be slow. Please try again.",
+            "report": "⚠️ Agent timed out. The LLM API may be experiencing high latency. Please try again.",
             "current_intent": "timeout",
             "ranked_candidates": [],
             "messages": [],
