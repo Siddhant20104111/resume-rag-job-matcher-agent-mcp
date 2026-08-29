@@ -9,6 +9,7 @@ from src.job_matcher import JobMatcher
 from src.intent_classifier import IntentClassifier
 from src.llm_config import get_openrouter_llm
 from src.agent_tools import compare_candidates, explain_ranking, generate_interview_questions, resolve_candidate
+from src.mcp_client import get_mcp_client
 
 
 # Shared instances for vector store, job matcher & intent classifier
@@ -399,3 +400,115 @@ def recommendation_placeholder_node(state: AgentState) -> Dict[str, Any]:
     """Phase 6 Placeholder Node: Final Hire / No-Hire Recommendation System."""
     msg = "Final hire / no-hire recommendation system placeholder (Phase 6 feature)."
     return {"report": msg, "messages": [AIMessage(content=msg)]}
+
+
+def mcp_batch_process_node(state: AgentState) -> Dict[str, Any]:
+    """
+    LangGraph Node: MCP Batch Processing Node.
+    Uses the MCP Client to execute batch_process on the resume directory,
+    extracting text, skills, and candidate profiles with high throughput and fault tolerance.
+    """
+    import re
+    client = get_mcp_client()
+    raw_jd = state.get("raw_jd", "").lower()
+
+    # Parse optional max_files from prompt if mentioned (e.g. "batch process 5 resumes")
+    max_files = None
+    num_match = re.search(r'(\d+)\s*resumes?', raw_jd)
+    if num_match:
+        try:
+            max_files = int(num_match.group(1))
+        except ValueError:
+            pass
+
+    batch_res = client.batch_process(max_files=max_files)
+    if not batch_res.get("success"):
+        err_msg = f"MCP Batch Processing Error: {batch_res.get('error', 'Unknown failure')}"
+        return {"report": err_msg, "messages": [AIMessage(content=err_msg)]}
+
+    summary = batch_res.get("batch_summary", {})
+    total = summary.get("total_files", 0)
+    successful = summary.get("successful", 0)
+    failed = summary.get("failed", 0)
+    duration = summary.get("duration_seconds", 0.0)
+    unique_skills = summary.get("unique_skills_detected", 0)
+    chars = summary.get("total_characters_extracted", 0)
+
+    lines = [
+        "### ⚡ MCP Batch Processing Report",
+        f"**Protocol Transport**: Model Context Protocol (JSON-RPC 2.0)",
+        f"**Total Resumes Processed**: {total}",
+        f"**Successful**: {successful} | **Failed**: {failed}",
+        f"**Processing Duration**: {duration}s ({summary.get('avg_seconds_per_file', 0)}s/resume)",
+        f"**Total Characters Extracted**: {chars:,}",
+        f"**Unique Skills Identified**: {unique_skills}",
+        "---",
+        "#### Sample Processed Candidates:"
+    ]
+
+    sample_results = batch_res.get("results", [])[:5]
+    for r in sample_results:
+        cand_name = r.get("candidate_name", "Unknown")
+        fname = r.get("filename", "")
+        cat = r.get("category", "")
+        skills_cnt = r.get("skills_count", 0)
+        skills_prev = ", ".join(r.get("skills_preview", []))
+        lines.append(f"- **{cand_name}** (`{fname}` | {cat}): {skills_cnt} skills detected ({skills_prev}...)")
+
+    report_text = "\n".join(lines)
+    return {
+        "report": report_text,
+        "messages": [AIMessage(content=report_text)]
+    }
+
+
+def mcp_watch_directory_node(state: AgentState) -> Dict[str, Any]:
+    """
+    LangGraph Node: MCP Directory Watcher Node.
+    Uses the MCP Client to query or trigger directory watching via watch_directory tool.
+    """
+    client = get_mcp_client()
+    raw_prompt = state.get("raw_jd", "").lower()
+
+    if "stop" in raw_prompt:
+        action = "stop"
+    elif "start" in raw_prompt:
+        action = "start"
+    elif "poll" in raw_prompt:
+        action = "poll"
+    else:
+        action = "status"
+
+    watch_res = client.watch_directory(action=action)
+    if not watch_res.get("success"):
+        msg = f"MCP Watcher Error: {watch_res.get('error', 'Operation failed')}"
+        return {"report": msg, "messages": [AIMessage(content=msg)]}
+
+    if action == "status":
+        st = watch_res.get("watcher_status", {})
+        active = st.get("is_active", False)
+        watched_dir = st.get("directory", "None")
+        total_evts = st.get("total_events_recorded", 0)
+        unpolled = st.get("unpolled_events_count", 0)
+        report_text = (
+            f"### 👁️ MCP Directory Watcher Status\n"
+            f"- **Active**: {'🟢 Running' if active else '⚪ Idle'}\n"
+            f"- **Monitoring Directory**: `{watched_dir}`\n"
+            f"- **Total Events Recorded**: {total_evts}\n"
+            f"- **Pending Unpolled Events**: {unpolled}\n"
+        )
+    elif action == "poll":
+        count = watch_res.get("count", 0)
+        evts = watch_res.get("events", [])
+        lines = [f"### 📥 MCP Directory Event Poll: {count} New Event(s) Captured"]
+        for ev in evts[:5]:
+            lines.append(f"- **[{ev.get('event', '').upper()}]** `{ev.get('filename')}` in `{ev.get('category')}` at {ev.get('timestamp_str')}")
+        report_text = "\n".join(lines)
+    else:
+        report_text = f"### 👁️ MCP Directory Watcher\n- **Action**: `{action.upper()}`\n- **Result**: {watch_res.get('message', 'Completed')}"
+
+    return {
+        "report": report_text,
+        "messages": [AIMessage(content=report_text)]
+    }
+

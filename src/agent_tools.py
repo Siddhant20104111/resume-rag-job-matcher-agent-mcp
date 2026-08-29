@@ -120,6 +120,16 @@ def compare_candidates(candidate_ids: List[str], state: AgentState) -> Dict[str,
         matched = cand.get("matched_skills", [])
         missing = cand.get("missing_skills", [])
         excerpts = cand.get("relevant_excerpts", [])
+        # Enrich candidate excerpts via MCP read_resume if missing
+        if not excerpts and cand.get("resume_path"):
+            try:
+                from src.mcp_client import get_mcp_client
+                mcp_res = get_mcp_client().read_resume(cand["resume_path"])
+                if mcp_res.get("success") and mcp_res.get("text"):
+                    excerpts = [mcp_res["text"][:300].replace("\n", " ").strip()]
+            except Exception:
+                pass
+
         reasoning = cand.get("reasoning", "")
 
         facts_summary.append(

@@ -88,8 +88,17 @@ def deep_analysis_node(state: AgentState) -> Dict[str, Any]:
         score = cand.get("match_score", 0)
         exp = cand.get("experience_years", 0.0)
         matched = cand.get("matched_skills", [])
-        missing = cand.get("missing_skills", [])
         excerpts = cand.get("relevant_excerpts", [])
+        # Enhance candidate grounding via MCP read_resume if excerpts are sparse
+        if not excerpts and cand.get("resume_path"):
+            try:
+                from src.mcp_client import get_mcp_client
+                mcp_res = get_mcp_client().read_resume(cand["resume_path"])
+                if mcp_res.get("success") and mcp_res.get("text"):
+                    excerpts = [mcp_res["text"][:350].replace("\n", " ").strip()]
+            except Exception:
+                pass
+
         reasoning = cand.get("reasoning", "")
 
         facts = (

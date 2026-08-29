@@ -29,7 +29,9 @@ from src.agent_nodes import (
     explain_ranking_node,
     generate_interview_questions_node,
     general_response_node,
-    human_feedback_node
+    human_feedback_node,
+    mcp_batch_process_node,
+    mcp_watch_directory_node
 )
 from src.screening_nodes import (
     initial_screening_node,
@@ -44,10 +46,19 @@ def route_by_intent(state: AgentState) -> str:
     """
     Centralized LangGraph conditional router function.
     Inspects state["current_intent"] and routes execution to the appropriate node.
+    Supports standard RAG, screening funnel, comparison tools, and MCP capabilities.
     """
     intent = state.get("current_intent", "general_question")
+    raw_prompt = state.get("raw_jd", "").lower()
 
-    if intent in ["new_search", "refine_requirements"]:
+    # MCP Tool Routing
+    if intent == "batch_process" or "batch process" in raw_prompt or "batch parse" in raw_prompt:
+        return "mcp_batch_process"
+    elif intent == "watch_resumes" or ("watch" in raw_prompt and ("directory" in raw_prompt or "folder" in raw_prompt)):
+        return "mcp_watch_directory"
+
+    # Core Recruitment & Screening Workflow
+    elif intent in ["new_search", "refine_requirements"]:
         return "parse_and_refine"
     elif intent in ["screen_candidates", "final_recommendation"]:
         return "initial_screening_node"
@@ -79,6 +90,10 @@ def build_agent_graph(checkpointer: Optional[MemorySaver] = None):
     workflow.add_node("general_response_node", general_response_node)
     workflow.add_node("human_feedback_node", human_feedback_node)
 
+    # Add MCP Nodes
+    workflow.add_node("mcp_batch_process", mcp_batch_process_node)
+    workflow.add_node("mcp_watch_directory", mcp_watch_directory_node)
+
     # Add Phase 6 Multi-Round Screening Nodes
     workflow.add_node("initial_screening_node", initial_screening_node)
     workflow.add_node("deep_analysis_node", deep_analysis_node)
@@ -99,7 +114,9 @@ def build_agent_graph(checkpointer: Optional[MemorySaver] = None):
             "compare_candidates_node": "compare_candidates_node",
             "explain_ranking_node": "explain_ranking_node",
             "generate_interview_questions_node": "generate_interview_questions_node",
-            "general_response_node": "general_response_node"
+            "general_response_node": "general_response_node",
+            "mcp_batch_process": "mcp_batch_process",
+            "mcp_watch_directory": "mcp_watch_directory"
         }
     )
 
@@ -121,6 +138,8 @@ def build_agent_graph(checkpointer: Optional[MemorySaver] = None):
     workflow.add_edge("explain_ranking_node", "human_feedback_node")
     workflow.add_edge("generate_interview_questions_node", "human_feedback_node")
     workflow.add_edge("general_response_node", "human_feedback_node")
+    workflow.add_edge("mcp_batch_process", "human_feedback_node")
+    workflow.add_edge("mcp_watch_directory", "human_feedback_node")
     
     workflow.add_edge("human_feedback_node", END)
 
