@@ -25,8 +25,12 @@ Capabilities:
 import os
 import sys
 import json
+import time
+import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional
+from watchdog.observers import Observer
+from watchdog.events import FileSystemEventHandler
 
 # Add project root to sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -180,6 +184,150 @@ def extract_text_safe(safe_path: Path) -> str:
             text = cached
 
     return text
+
+
+# -----------------------------------------------------------------------------
+# Directory Watcher State & Event Handler
+# -----------------------------------------------------------------------------
+
+class ResumeWatchEventHandler(FileSystemEventHandler):
+    """Event handler detecting created or modified resume files."""
+    def __init__(self, callback=None):
+        super().__init__()
+        self.callback = callback
+
+    def on_created(self, event):
+        if not event.is_directory:
+            p = Path(event.src_path)
+            if p.suffix.lower() in ALLOWED_EXTENSIONS:
+                watcher_manager.record_event("created", p)
+                if self.callback:
+                    try:
+                        self.callback(p)
+                    except Exception:
+                        pass
+
+    def on_modified(self, event):
+        if not event.is_directory:
+            p = Path(event.src_path)
+            if p.suffix.lower() in ALLOWED_EXTENSIONS:
+                watcher_manager.record_event("modified", p)
+
+
+class DirectoryWatcherManager:
+    """Manages background watchdog Observer lifecycle and thread-safe event tracking."""
+    def __init__(self):
+        self.observer: Optional[Observer] = None
+        self.watched_directory: Optional[Path] = None
+        self.is_active: bool = False
+        self.events_log: List[Dict[str, Any]] = []
+        self.unpolled_events: List[Dict[str, Any]] = []
+        self.lock = threading.Lock()
+        self.auto_ingest: bool = False
+
+    def record_event(self, event_type: str, file_path: Path):
+        with self.lock:
+            event_data = {
+                "timestamp": time.time(),
+                "timestamp_str": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "event": event_type,
+                "filename": file_path.name,
+                "category": file_path.parent.name,
+                "path": str(file_path)
+            }
+            self.events_log.append(event_data)
+            self.unpolled_events.append(event_data)
+            if len(self.events_log) > 500:
+                self.events_log = self.events_log[-500:]
+
+    def start(self, directory: Path, recursive: bool = True, auto_ingest: bool = False) -> Dict[str, Any]:
+        with self.lock:
+            if self.is_active:
+                if self.watched_directory == directory:
+                    return {
+                        "status": "already_running",
+                        "message": f"Watcher is already active on '{directory}'",
+                        "directory": str(directory),
+                        "total_events": len(self.events_log)
+                    }
+                else:
+                    self._stop_internal()
+
+            self.watched_directory = directory
+            self.auto_ingest = auto_ingest
+
+            def _auto_ingest_callback(p: Path):
+                if self.auto_ingest:
+                    try:
+                        text = extract_text_safe(p)
+                        meta = metadata_extractor.extract_metadata(text, filename=p.name)
+                        with self.lock:
+                            for ev in self.events_log:
+                                if ev["path"] == str(p) and "ingested" not in ev:
+                                    ev["ingested"] = True
+                                    ev["extracted_skills"] = len(meta.get("skills", []))
+                    except Exception:
+                        pass
+
+            handler = ResumeWatchEventHandler(callback=_auto_ingest_callback)
+            self.observer = Observer()
+            self.observer.schedule(handler, str(directory), recursive=recursive)
+            self.observer.daemon = True
+            self.observer.start()
+            self.is_active = True
+
+            return {
+                "status": "started",
+                "message": f"Directory watcher started successfully on '{directory}'",
+                "directory": str(directory),
+                "recursive": recursive,
+                "auto_ingest": auto_ingest
+            }
+
+    def _stop_internal(self):
+        if self.observer and self.is_active:
+            try:
+                self.observer.stop()
+                self.observer.join(timeout=2)
+            except Exception:
+                pass
+        self.observer = None
+        self.is_active = False
+
+    def stop(self) -> Dict[str, Any]:
+        with self.lock:
+            if not self.is_active:
+                return {"status": "not_running", "message": "No active directory watcher is currently running."}
+            prev_dir = str(self.watched_directory)
+            self._stop_internal()
+            return {
+                "status": "stopped",
+                "message": f"Directory watcher stopped on '{prev_dir}'",
+                "directory": prev_dir,
+                "total_events_captured": len(self.events_log)
+            }
+
+    def get_status(self) -> Dict[str, Any]:
+        with self.lock:
+            return {
+                "is_active": self.is_active,
+                "directory": str(self.watched_directory) if self.watched_directory else None,
+                "auto_ingest": self.auto_ingest,
+                "total_events_recorded": len(self.events_log),
+                "unpolled_events_count": len(self.unpolled_events),
+                "recent_events": self.events_log[-10:]
+            }
+
+    def poll_new_events(self) -> Dict[str, Any]:
+        with self.lock:
+            events = list(self.unpolled_events)
+            self.unpolled_events.clear()
+            return {
+                "count": len(events),
+                "events": events
+            }
+
+watcher_manager = DirectoryWatcherManager()
 
 
 # -----------------------------------------------------------------------------
@@ -392,6 +540,178 @@ def extract_resume_metadata(file_path: str) -> Dict[str, Any]:
         }
     except Exception as exc:
         return {"success": False, "error": f"Metadata extraction failed: {str(exc)}"}
+
+
+@mcp_server.tool()
+def watch_directory(
+    action: str = "status",
+    directory: Optional[str] = None,
+    recursive: bool = True,
+    auto_ingest: bool = False
+) -> Dict[str, Any]:
+    """
+    MCP Tool: watch_directory
+    Monitors a resume folder for newly added or modified resume files (.pdf, .docx, .txt).
+
+    Actions:
+      - 'start': Starts monitoring the target directory with background watchdog.Observer.
+      - 'stop': Cleanly halts directory monitoring.
+      - 'status': Returns active state, watched path, total events count, and recent events.
+      - 'poll': Returns and drains newly detected file events since last poll.
+
+    Args:
+        action: Watcher action to execute ('start', 'stop', 'status', 'poll').
+        directory: Target directory to monitor (must be inside allowed sandboxes).
+        recursive: Whether to monitor subdirectories recursively (default True).
+        auto_ingest: Whether to automatically extract text and metadata upon file creation.
+
+    Returns:
+        Dict with status, message, and event details.
+    """
+    action = action.lower().strip()
+    if action == "start":
+        target_dir = directory if directory else str(DEFAULT_RESUME_DIR)
+        try:
+            safe_dir = validate_safe_path(target_dir, must_exist=True)
+            if not safe_dir.is_dir():
+                return {"success": False, "error": f"Target '{target_dir}' is not a directory."}
+            res = watcher_manager.start(safe_dir, recursive=recursive, auto_ingest=auto_ingest)
+            return {"success": True, **res}
+        except PermissionError as pe:
+            return {"success": False, "error": f"Permission Denied: {pe}"}
+        except Exception as exc:
+            return {"success": False, "error": f"Failed to start watcher: {str(exc)}"}
+    elif action == "stop":
+        res = watcher_manager.stop()
+        return {"success": True, **res}
+    elif action == "status":
+        res = watcher_manager.get_status()
+        return {"success": True, "watcher_status": res}
+    elif action == "poll":
+        res = watcher_manager.poll_new_events()
+        return {"success": True, **res}
+    else:
+        return {
+            "success": False,
+            "error": f"Invalid action '{action}'. Supported actions: ['start', 'stop', 'status', 'poll']"
+        }
+
+
+@mcp_server.tool()
+def batch_process(
+    directory: Optional[str] = None,
+    file_paths: Optional[List[str]] = None,
+    max_files: Optional[int] = None
+) -> Dict[str, Any]:
+    """
+    MCP Tool: batch_process
+    Performs high-throughput batch extraction and metadata indexing across multiple resumes.
+    Provides structured progress tracking, per-file error isolation, and summary reporting.
+
+    Args:
+        directory: Optional directory of resumes to batch process (default RESUME_DIRECTORY).
+        file_paths: Optional explicit list of resume paths to process.
+        max_files: Optional cap on the number of files to process.
+
+    Returns:
+        Dict with batch_summary (total, successful, failed, duration) and detailed per-file results.
+    """
+    start_time = time.time()
+    files_to_process: List[Path] = []
+
+    try:
+        if file_paths:
+            for fp in file_paths:
+                try:
+                    safe_p = validate_safe_path(fp, must_exist=True)
+                    if safe_p.suffix.lower() in ALLOWED_EXTENSIONS and safe_p.is_file():
+                        files_to_process.append(safe_p)
+                except Exception:
+                    pass
+        else:
+            target_dir_str = directory if directory else str(DEFAULT_RESUME_DIR)
+            safe_dir = validate_safe_path(target_dir_str, must_exist=True)
+            for ext in ALLOWED_EXTENSIONS:
+                for p in safe_dir.rglob(f"*{ext}"):
+                    if p.is_file():
+                        files_to_process.append(p)
+
+        if max_files and max_files > 0:
+            files_to_process = files_to_process[:max_files]
+
+        total_files = len(files_to_process)
+        if total_files == 0:
+            return {
+                "success": True,
+                "message": "No matching resume documents found for batch processing.",
+                "total_files": 0,
+                "processed": 0,
+                "failed": 0,
+                "duration_seconds": round(time.time() - start_time, 3),
+                "results": []
+            }
+
+        results = []
+        successful_count = 0
+        failed_count = 0
+        all_skills_set = set()
+        total_characters = 0
+
+        for idx, file_path in enumerate(files_to_process, start=1):
+            try:
+                text = extract_text_safe(file_path)
+                char_len = len(text)
+                total_characters += char_len
+
+                meta = metadata_extractor.extract_metadata(text, filename=file_path.name)
+                skills = meta.get("skills", [])
+                all_skills_set.update(skills)
+
+                category = file_path.parent.name if file_path.parent != PROJECT_ROOT else "Uncategorized"
+
+                results.append({
+                    "index": idx,
+                    "filename": file_path.name,
+                    "category": category,
+                    "path": str(file_path),
+                    "character_count": char_len,
+                    "candidate_name": meta.get("candidate_name", "Unknown"),
+                    "skills_count": len(skills),
+                    "skills_preview": skills[:5],
+                    "status": "success",
+                    "error": None
+                })
+                successful_count += 1
+            except Exception as exc:
+                failed_count += 1
+                results.append({
+                    "index": idx,
+                    "filename": file_path.name,
+                    "category": file_path.parent.name,
+                    "path": str(file_path),
+                    "status": "error",
+                    "error": str(exc)
+                })
+
+        duration = round(time.time() - start_time, 3)
+
+        return {
+            "success": True,
+            "batch_summary": {
+                "total_files": total_files,
+                "successful": successful_count,
+                "failed": failed_count,
+                "duration_seconds": duration,
+                "avg_seconds_per_file": round(duration / max(total_files, 1), 4),
+                "total_characters_extracted": total_characters,
+                "unique_skills_detected": len(all_skills_set),
+            },
+            "results": results
+        }
+    except PermissionError as pe:
+        return {"success": False, "error": f"Permission Denied: {pe}"}
+    except Exception as exc:
+        return {"success": False, "error": f"Batch processing failed: {str(exc)}"}
 
 
 # -----------------------------------------------------------------------------
