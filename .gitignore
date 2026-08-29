@@ -11,6 +11,7 @@ __pycache__/
 
 # Virtual Environments
 venv/
+venv_mcp/
 env/
 ENV/
 .venv/
