@@ -1,91 +1,181 @@
-# AI Resume Job Matcher Agent — System Architecture & Design Specification
+# MCP Resume RAG Job Matcher Agent — System Architecture & Protocol Specification
 
-## System Overview
+## 1. System Overview
 
-The **AI Resume Job Matcher Agent** is a stateful recruiter assistant built using **LangGraph**, **ChromaDB**, **sentence-transformers (`all-MiniLM-L6-v2`)**, **BM25**, and **OpenRouter (`openrouter/free`)**.
+The **MCP Resume RAG Job Matcher Agent** is an enterprise-grade agentic system combining **Model Context Protocol (MCP)**, **LangGraph**, **ChromaDB**, **SentenceTransformers (`all-MiniLM-L6-v2`)**, **BM25**, and **OpenRouter LLMs (`openrouter/free`)**.
 
-The system automates resume parsing, hybrid retrieval, candidate scoring (0–100), side-by-side candidate comparison, ranking explainability, interview question generation, multi-round screening (100 -> 10 -> 3), and final hire/no-hire recommendations with human feedback loop support.
-
----
-
-## Component Architecture
-
-```
-                                  Streamlit Web Interface (app.py)
-                                                │
-                                                ▼
-                                   Public Invocation API (run_agent)
-                                                │
-                                                ▼
-                                    LangGraph State Machine Engine
-                                           (src/matching_agent.py)
-                                                │
-                 ┌──────────────────────────────┼──────────────────────────────┐
-                 ▼                              ▼                              ▼
-          Intent Classifier               RAG & Job Matcher              Recruiter Tools
-       (src/intent_classifier.py)      (src/resume_rag.py & job_matcher.py)  (src/agent_tools.py)
-                 │                              │                              │
-                 ▼                              ▼                              ▼
-          OpenRouter LLM                ChromaDB Vector Store           Grounded Synthesis &
-        (openrouter/free)              & BM25 Keyword Search           Question Generator
-```
+The platform decouples AI cognitive orchestration from local filesystem storage using the open Model Context Protocol standard. The system provides sandboxed resume access, metadata extraction, live directory watching, high-throughput batch ingestion, hybrid 0–100 candidate ranking, side-by-side comparison, ranking explanations, and a 3-round candidate screening funnel.
 
 ---
 
-## AgentState Specification (`src/agent_state.py`)
+## 2. End-to-End System Architecture
 
-```python
-class AgentState(TypedDict, total=False):
-    messages: Sequence[BaseMessage]             # Conversation history reducer
-    raw_jd: str                                 # Latest user text prompt or job description
-    parsed_jd: Dict[str, Any]                   # Standardized requirement spec (title, skills, exp)
-    filters: Dict[str, Any]                     # Active metadata search filters
-    ranked_candidates: List[CandidateMatch]     # Active shortlist of ranked candidates
-    top_k: int                                  # Maximum candidates to evaluate
-    report: str                                 # Executive report output
-    human_feedback: Optional[str]               # Recruiter feedback text
-    selected_candidate: Optional[str]           # Candidate focus identifier
-    interview_questions: Dict[str, List[str]]   # Tailored questions by candidate
-    screening_results: Dict[str, Any]           # Screening funnel output
-    final_recommendation: Optional[str]         # Final hire decision summary
-    current_intent: IntentType                  # Classified intent of active turn
-    next_action: str                            # Routing state key
-
-    # Phase 6 Multi-Round Screening Tracking Fields
-    screening_round: int                        # 0: Not started, 1: Round 1, 2: Round 2, 3: Round 3
-    screening_status: str                       # "NOT_STARTED", "INITIAL_SCREENING", "DEEP_ANALYSIS", "FINAL_EVALUATION", "COMPLETED", "FAILED"
-    initial_candidates: List[CandidateMatch]    # Round 1: Top 10 shortlisted
-    deep_analysis_results: List[Dict[str, Any]] # Round 2: Qualitative evidence evaluation
-    finalists: List[CandidateMatch]             # Round 2 -> 3: Top 3 finalists
-    final_recommendations: List[Dict[str, Any]] # Round 3: HIRE / NO-HIRE decisions
+```
++----------------------------------------------------------------------------------------------------+
+|                                    Streamlit Web UI / Recruiter CLI                                 |
++----------------------------------------------------------------------------------------------------+
+                                                  │
+                                                  ▼
++----------------------------------------------------------------------------------------------------+
+|                               LangGraph Cognitive Agent State Machine                              |
+|                                       (src/matching_agent.py)                                       |
+|                                                                                                    |
+|  [ START ] ──► [ intent_classifier ]                                                               |
+|                        │                                                                           |
+|       ┌────────────────┼───────────────────┬───────────────────┬───────────────────┐               |
+|       ▼                ▼                   ▼                   ▼                   ▼               |
+| [ parse_and_refine ] [ compare_candidates ] [ explain_ranking ] [ mcp_batch ] [ mcp_watcher ]       |
+|       │                                                                            │               |
+|       ▼                                                                            │               |
+| [ search_resumes ]                                                                 │               |
+|       │                                                                            │               |
+|       ▼                                                                            │               |
+| [ rank_candidates ]                                                                │               |
+|       │                                                                            │               |
+|       ▼                                                                            │               |
+| [ generate_report ]                                                                │               |
+|       │                                                                            │               |
+|       └────────────────┬───────────────────┴───────────────────┴───────────────────┘               |
+|                        ▼                                                                           |
+|              [ human_feedback_node ] ──► [ END ]                                                   |
++----------------------------------------------------------------------------------------------------+
+                                                  │
+                                                  │ Python Method Invocations
+                                                  ▼
++----------------------------------------------------------------------------------------------------+
+|                                     MCP Client Integration Layer                                   |
+|                                         (src/mcp_client.py)                                         |
+|                                                                                                    |
+|   Modes:                                                                                           |
+|   - 'in_process': Ultra-low latency in-memory direct invocation                                    |
+|   - 'stdio'     : Strict JSON-RPC 2.0 over standard I/O pipes (Process Boundary)                   |
+|                                                                                                    |
+|   Capabilities:                                                                                    |
+|   - list_tools(), call_tool(name, args)                                                            |
+|   - list_resources(), read_resource(uri)                                                           |
+|   - read_resume(), list_resumes(), search_resumes_fs(), batch_process(), watch_directory()         |
++----------------------------------------------------------------------------------------------------+
+                                                  │
+                         Bidirectional JSON-RPC 2.0 over stdin/stdout
+                                                  ▼
++----------------------------------------------------------------------------------------------------+
+|                                     Filesystem MCP Server                                          |
+|                                  (filesystem_mcp_server.py)                                        |
+|                                                                                                    |
+|   Registered Tools:                             Registered Resources:                              |
+|   1. read_resume(file_path)                     1. resume://catalog (Static JSON list)            |
+|   2. list_resumes(directory)                    2. resume://{category}/{filename} (Direct Text)    |
+|   3. search_resumes_fs(query, max_results)                                                         |
+|   4. extract_resume_metadata(file_path)         Security Sandbox:                                  |
+|   5. watch_directory(action, directory)         - validate_safe_path() (Path traversal defense)   |
+|   6. batch_process(directory, max_files)        - ALLOWED_DIRECTORIES whitelist                    |
+|                                                 - ALLOWED_EXTENSIONS (.pdf, .docx, .txt)           |
++----------------------------------------------------------------------------------------------------+
+                                                  │
+                                                  ▼
++----------------------------------------------------------------------------------------------------+
+|                                    Sandboxed Storage Subsystem                                      |
+|                                      data/selected_resumes/                                         |
+|   ├── Python Developer/  ├── Data Science/    ├── Java Developer/   ├── DevOps Engineer/           |
++----------------------------------------------------------------------------------------------------+
 ```
 
 ---
 
-## Multi-Round Screening Funnel Pipeline
+## 3. MCP Protocol Flow & Message Exchange Lifecycle
+
+The server implements the official **Model Context Protocol Specification (v2024-11-05)** over standard input and output pipes (`stdio`).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Client as MCP Client (src/mcp_client.py)
+    participant Server as MCP Server (filesystem_mcp_server.py)
+    participant FS as Sandboxed Filesystem (data/selected_resumes)
+
+    Note over Client,Server: 1. Connection & Protocol Handshake
+    Client->>Server: {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{}}}
+    Server-->>Client: {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"resume-filesystem-mcp-server","version":"2.0.0"}}}
+    Client->>Server: {"jsonrpc":"2.0","method":"notifications/initialized","params":{}}
+
+    Note over Client,Server: 2. Dynamic Tool & Resource Discovery
+    Client->>Server: {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
+    Server-->>Client: {"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"read_resume",...},{"name":"batch_process",...}]}}
+
+    Client->>Server: {"jsonrpc":"2.0","id":3,"method":"resources/list","params":{}}
+    Server-->>Client: {"jsonrpc":"2.0","id":3,"result":{"resources":[{"uri":"resume://catalog","name":"Resume Catalog"}]}}
+
+    Note over Client,Server: 3. Tool Execution with Security Validation
+    Client->>Server: {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_resume","arguments":{"file_path":"data/selected_resumes/Python Developer/103.pdf"}}}
+    Server->>FS: validate_safe_path() & read binary
+    FS-->>Server: Raw document bytes
+    Server-->>Client: {"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"{\"success\":true,\"character_count\":1854,...}"}]}}
+
+    Note over Client,Server: 4. Resource Content Reading
+    Client->>Server: {"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"resume://Python Developer/103.pdf"}}
+    Server->>FS: Resolve category/filename
+    FS-->>Server: Resume text content
+    Server-->>Client: {"jsonrpc":"2.0","id":5,"result":{"contents":[{"uri":"resume://Python Developer/103.pdf","text":"..."}]}}
+```
+
+---
+
+## 4. MCP Tools & Resources Specification
+
+### Tools (`tools/list`)
+| Tool Name | Parameters | Description |
+| :--- | :--- | :--- |
+| `read_resume` | `file_path: str` | Safely extracts text, character count, and structured metadata from a resume. |
+| `list_resumes` | `directory: Optional[str]` | Lists all discoverable resumes within the allowed sandbox directory with file sizes and categories. |
+| `search_resumes_fs` | `query: str, max_results: int` | Fast keyword search across resumes on disk, returning match counts and excerpts. |
+| `extract_resume_metadata` | `file_path: str` | Extracts candidate name, contact information, skills list, experience years, and education. |
+| `watch_directory` | `action: str, directory: Optional[str]` | Manages thread-safe filesystem monitoring (`start`, `stop`, `status`, `poll`). |
+| `batch_process` | `directory: Optional[str], max_files: int` | High-throughput batch document parsing with per-file error isolation and aggregate analytics. |
+
+### Resources (`resources/list` & `resources/templates/list`)
+| Resource URI / Template | Type | Description |
+| :--- | :--- | :--- |
+| `resume://catalog` | Static Resource | Returns a JSON catalog of all resumes categorized across departments. |
+| `resume://{category}/{filename}` | Resource Template | Exposes direct read-only text content of any resume via parameterized URI. |
+
+---
+
+## 5. Security Sandboxing Architecture
+
+To prevent arbitrary filesystem reads or malicious path traversal (`Directory Traversal Attacks`), all file and directory inputs pass through `validate_safe_path()`:
 
 ```text
-Round 1: Initial Screen (Top 10)
-  ├── Input: ~100 Raw Resumes in ChromaDB
-  ├── Engine: Hybrid Search (50% Vector + 30% BM25 & Skills + 20% Exp Ratio)
-  └── Output: state.initial_candidates (Top 10 Shortlist)
-
-Round 2: Deep Qualitative Analysis (Top 3 Finalists)
-  ├── Input: Top 10 Shortlist + Resume Evidence Excerpts
-  ├── Engine: OpenRouter LLM Qualitative Assessment
-  └── Output: state.finalists (Top 3 Finalists)
-
-Round 3: Final Hire/No-Hire Evaluation
-  ├── Input: Top 3 Finalists + Must-Have Requirements Audit
-  ├── Hard Rule: Mandatory skill missing -> Explicit NO-HIRE decision
-  └── Output: state.final_recommendations (HIRE / NO-HIRE + Confidence & Rationale)
+User Input: "../../windows/system32/cmd.exe"
+               │
+               ▼
+      [ Path Resolution ]
+(PROJECT_ROOT / input).resolve()  ──► C:\Windows\System32\cmd.exe
+               │
+               ▼
+   [ Sandbox Whitelist Check ]
+Does resolved path start with ANY entry in ALLOWED_DIRECTORIES?
+- d:\AI PROJECTS\resume-rag-job-matcher-agent-mcp\data\selected_resumes
+- d:\AI PROJECTS\resume-rag-job-matcher-agent-mcp\data\resumes
+- d:\AI PROJECTS\resume-rag-job-matcher-agent-mcp\data\job_descriptions
+               │
+               ├── NO ──► raise PermissionError("Access Denied: Path outside approved sandbox")
+               │
+               └── YES ─► [ Extension Whitelist Check: .pdf, .docx, .txt ]
 ```
 
 ---
 
-## Memory & State Persistence
+## 6. Multi-Round Screening Funnel Integration
 
-State persistence across conversational turns is powered by LangGraph's `MemorySaver` checkpointer using a stable `thread_id` UUID. This allows:
-1. Re-using previous candidate search results when performing follow-up queries (e.g. *"Compare the top 3"*).
-2. Preserving previous must-have skills when refining criteria (e.g. *"Make Docker mandatory"*).
-3. Maintaining multi-round screening status across turns.
+The agent's multi-round screening funnel operates with MCP grounding:
+
+1. **Round 1 (Initial Screening)**:
+   - Queries ChromaDB and BM25 to rank all resumes.
+   - Bounded deterministically to the **Top 10 candidates** (`INITIAL_SCREENING_LIMIT = 10`).
+2. **Round 2 (Deep Qualitative Analysis)**:
+   - Calls `mcp_client.read_resume()` to fetch full resume text from the filesystem.
+   - Evaluates demonstrated skills, resume evidence, gaps, risks, and culture fit via LLM.
+   - Selects the **Top 3 finalists** (`FINALIST_LIMIT = 3`).
+3. **Round 3 (Final Evaluation & Hire Recommendation)**:
+   - Audits finalists against mandatory must-have skills.
+   - Hard Rule: If a candidate lacks a mandatory skill, an explicit **NO-HIRE** decision is rendered with full justification.

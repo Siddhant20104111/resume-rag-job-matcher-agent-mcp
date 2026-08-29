@@ -1,183 +1,199 @@
-# AI Resume Job Matcher Agent — Stateful LangGraph Recruiter Assistant
+# MCP Resume RAG Job Matcher Agent — Stateful Recruiter Assistant
 
-An intelligent, stateful AI Recruiter Agent built with **LangGraph**, **OpenRouter (`openrouter/free`)**, **Streamlit**, **ChromaDB**, **SentenceTransformers (`all-MiniLM-L6-v2`)**, and **BM25**.
+[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
+[![MCP](https://img.shields.io/badge/MCP-v2.1.1-purple.svg)](https://modelcontextprotocol.io/)
+[![LangGraph](https://img.shields.io/badge/orchestration-LangGraph-orange.svg)](https://langchain-ai.github.io/langgraph/)
+[![Tests](https://img.shields.io/badge/tests-38%20passed-brightgreen.svg)](tests/)
 
-The agent automates resume parsing, hybrid retrieval, deterministic candidate scoring (0–100), candidate comparison, ranking explainability, interview question generation, multi-round candidate screening (100 -> 10 -> 3), and grounded hire/no-hire recommendations.
+An enterprise-grade, stateful AI Recruiter Agent combining the **Model Context Protocol (MCP)**, **LangGraph**, **ChromaDB**, **SentenceTransformers (`all-MiniLM-L6-v2`)**, **BM25**, and **OpenRouter LLMs (`openrouter/free`)**.
+
+The agent decouples cognitive reasoning from storage subsystems using the open MCP standard, providing sandboxed resume access, metadata extraction, live directory watching, high-throughput batch ingestion, hybrid 0–100 candidate ranking, side-by-side comparison, ranking explanations, and a 3-round candidate screening funnel.
 
 ---
 
 ## 🌟 System Architecture
 
 ```text
-                                  Streamlit Web Interface (app.py)
+                                  Streamlit Web Interface / CLI
                                                 │
                                                 ▼
-                                   Public Invocation API (run_agent)
-                                                │
-                                                ▼
-                                    LangGraph State Machine Engine
-                                           (src/matching_agent.py)
+                                    LangGraph State Machine
+                                     (src/matching_agent.py)
                                                 │
                  ┌──────────────────────────────┼──────────────────────────────┐
                  ▼                              ▼                              ▼
-          Intent Classifier               RAG & Job Matcher              Recruiter Tools
-       (src/intent_classifier.py)      (src/resume_rag.py & job_matcher.py)  (src/agent_tools.py)
+          Intent Classifier              Hybrid RAG Engine             MCP Recruiter Tools
+       (src/intent_classifier.py)      (src/job_matcher.py)             (src/agent_nodes.py)
                  │                              │                              │
                  ▼                              ▼                              ▼
-          OpenRouter LLM                ChromaDB Vector Store           Grounded Synthesis &
-        (openrouter/free)              & BM25 Keyword Search           Question Generator
+          OpenRouter LLM              ChromaDB & BM25 Matcher           ResumeMCPClient
+        (openrouter/free)             (50% Vec + 30% BM25 + 20% Exp)   (src/mcp_client.py)
+                                                                               │
+                                    Bidirectional JSON-RPC 2.0 (stdio)         ▼
+                                  ◄────────────────────────────────►   Filesystem MCP Server
+                                                                     (filesystem_mcp_server.py)
+                                                                               │
+                                                                               ▼
+                                                                     Sandboxed File Storage
+                                                                     (data/selected_resumes/)
 ```
 
-### System Responsibility Breakdown
+### Architectural Responsibilities
 
-* **LangGraph (`src/matching_agent.py`)**: Stateful workflow orchestration, intent-based conditional routing, `AgentState` management, and `MemorySaver` checkpointer persistence across turns.
-* **OpenRouter LLM (`openrouter/free`)**: Intent classification, qualitative evidence analysis, natural-language candidate comparisons, ranking explanations, interview question generation, and grounded hire/no-hire decision rationale.
-* **Deterministic RAG & JobMatcher (`src/resume_rag.py` & `src/job_matcher.py`)**: Local embeddings (`all-MiniLM-L6-v2`), ChromaDB vector search, BM25 keyword search, structured metadata extraction, and 0–100 candidate scoring (50% Vector + 30% BM25 & Skills + 20% Exp Ratio).
-* **Streamlit UI (`app.py`)**: Recruiter presentation layer for chat interaction, candidate cards, comparison tables, interview question cards, multi-round funnel visualization, and state debugging.
+* **Model Context Protocol (`filesystem_mcp_server.py` & `src/mcp_client.py`)**:
+  - Implements the official MCP Specification over standard I/O pipes (`stdio`) using strict JSON-RPC 2.0 messages.
+  - Exposes 6 registered tools (`read_resume`, `list_resumes`, `search_resumes_fs`, `extract_resume_metadata`, `watch_directory`, `batch_process`).
+  - Exposes static and parameterized resources (`resume://catalog`, `resume://{category}/{filename}`).
+  - Enforces path traversal sandboxing via `validate_safe_path()`.
+* **LangGraph Cognitive Engine (`src/matching_agent.py`)**:
+  - Stateful StateGraph state machine managing conversation history and candidate pools in `AgentState`.
+  - Checkpointer-based memory persistence using `MemorySaver` and session `thread_id` UUIDs.
+  - Conditional intent routing to RAG search, candidate comparison, ranking explanations, batch ingestion, and directory watching.
+* **Hybrid Candidate Ranking (`src/job_matcher.py`)**:
+  - Deterministic 0–100 candidate scoring: **50% Semantic Vector Similarity** (`all-MiniLM-L6-v2`) + **30% BM25 Keyword & Skill Overlap** + **20% Experience Ratio**.
+* **Multi-Round Screening Funnel (`src/screening_nodes.py`)**:
+  - **Round 1 (Initial Screening)**: Narrows ~100 raw resumes to the Top 10 shortlist.
+  - **Round 2 (Deep Qualitative Analysis)**: OpenRouter LLM evaluates evidence, gaps, risks, and culture fit, selecting Top 3 finalists.
+  - **Round 3 (Final Evaluation)**: Hard rule audit against mandatory must-have skills, issuing grounded **HIRE** or **NO-HIRE** recommendations.
 
 ---
 
 ## 🚀 Key Features
 
-1. **Natural-Language Query Understanding**: Interprets recruiter prompts and extracts job title, mandatory must-have skills, optional nice-to-have skills, and experience criteria.
-2. **Hybrid Retrieval & Scoring**: Combines dense vector similarity (`sentence-transformers/all-MiniLM-L6-v2`) with BM25 keyword matching and experience ratios.
-3. **Stateful Conversation Memory**: Preserves context, past searches, and refined requirements across multi-turn sessions via LangGraph `MemorySaver` checkpointer using a stable `thread_id`.
-4. **Candidate Comparison Tool**: Generates side-by-side comparative matrices over candidate skills, experience, strengths, and trade-offs.
-5. **Ranking Explainability**: Explains why Candidate A ranked higher than Candidate B using factual score deltas and resume evidence.
-6. **Tailored Interview Questions**: Produces role-specific technical and gap-probing interview questions referencing actual resume evidence.
-7. **Iterative Requirement Refinement**: Updates criteria when recruiter provides feedback (*"Make Docker mandatory"*) while preserving previous mandatory skills.
-8. **Multi-Round Candidate Screening Funnel**:
-   - **Round 1 (Initial Screening)**: Narrows ~100 raw resumes down to Top 10 shortlisted matches.
-   - **Round 2 (Deep Analysis)**: Conducts qualitative evidence evaluation across Top 10 matches and selects Top 3 finalists.
-   - **Round 3 (Final Evaluation)**: Audits Top 3 finalists against mandatory must-have skills and issues grounded **HIRE** or **NO-HIRE** recommendations.
+1. **Model Context Protocol Integration**: Complete separation between LLM reasoning and file access via MCP client-server architecture over `stdio`.
+2. **Dual-Mode MCP Client**: Supports both `in_process` (zero IPC latency for local tests/embedded apps) and `stdio` (isolated subprocess JSON-RPC 2.0 IPC).
+3. **High-Throughput Batch Ingestion**: `batch_process` tool ingests multiple resumes in parallel with per-file error isolation and aggregated performance metrics.
+4. **Live Filesystem Monitoring**: Thread-safe `watch_directory` tool using `watchdog` to detect new or modified candidate resumes in real time.
+5. **Security Sandboxing**: Intercepts directory traversal attempts (`../`, absolute paths outside sandbox, invalid file extensions) with structured `Permission Denied` responses.
+6. **Stateful Conversation Memory**: LangGraph `MemorySaver` checkpointer retains candidate context across turns without re-executing costly RAG searches.
+7. **Ranking Explainability & Comparison**: Explains why Candidate A ranked higher than Candidate B using factual score deltas and resume evidence excerpts.
 
 ---
 
 ## 📁 Repository Structure
 
 ```text
-resume-rag-job-matcher-agent/
-├── app.py                         # Streamlit Web Application Interface
-├── README.md                      # Complete project documentation
-├── requirements.txt               # Pinned dependencies
-├── .env.example                   # Template for OPENROUTER_API_KEY
-├── .gitignore                     # Git ignore rules
+resume-rag-job-matcher-agent-mcp/
+├── filesystem_mcp_server.py        # Core Filesystem MCP Server (Tools, Resources, Security)
+├── app.py                          # Streamlit Recruiter Web Interface
+├── requirements.txt                # Pinned dependencies
+├── README.md                       # Project overview and documentation
 │
-├── src/                           # Core Source Package
-│   ├── agent_state.py             # AgentState TypedDict & CandidateMatch schemas
-│   ├── matching_agent.py          # LangGraph StateGraph, router & run_agent API
-│   ├── intent_classifier.py       # OpenRouter intent classifier & response schemas
-│   ├── agent_nodes.py             # LangGraph search, ranking & tool wrappers
-│   ├── agent_tools.py             # Candidate comparison, ranking explanation & interview tools
-│   ├── screening_nodes.py         # Multi-round screening pipeline nodes (Rounds 1-3)
-│   ├── llm_config.py              # OpenRouter LLM initialization helper
-│   ├── document_processor.py      # PDF, DOCX, TXT document parser & OCR
-│   ├── text_processor.py          # Section-aware chunker & text cleaner
-│   ├── metadata_extractor.py      # Candidate name, skill, experience extractor
-│   ├── embeddings.py              # Local SentenceTransformers wrapper
-│   ├── vector_store.py            # ChromaDB persistent store & query interface
-│   ├── resume_rag.py              # Document ingestion pipeline
-│   └── job_matcher.py             # Hybrid job matching engine
+├── src/                            # Core Source Package
+│   ├── mcp_client.py               # Unified ResumeMCPClient (in_process & stdio modes)
+│   ├── matching_agent.py           # LangGraph StateGraph, router & run_agent API
+│   ├── agent_nodes.py              # LangGraph agent nodes & MCP tool wrappers
+│   ├── agent_state.py              # AgentState TypedDict & CandidateMatch schemas
+│   ├── agent_tools.py              # Candidate comparison, ranking explanation & interview tools
+│   ├── screening_nodes.py          # Multi-round screening pipeline nodes (Rounds 1-3)
+│   ├── job_matcher.py              # Hybrid job matching engine (50/30/20 scoring)
+│   ├── intent_classifier.py        # OpenRouter intent classifier & response schemas
+│   ├── llm_config.py               # OpenRouter LLM initialization helper
+│   ├── document_processor.py       # PDF, DOCX, TXT document parser & fallback extractor
+│   ├── text_processor.py           # Section-aware chunker & text cleaner
+│   ├── metadata_extractor.py       # Candidate name, skill, experience extractor
+│   ├── embeddings.py               # Local SentenceTransformers wrapper
+│   ├── vector_store.py             # ChromaDB persistent store & query interface
+│   └── resume_rag.py               # Document ingestion pipeline
 │
-├── docs/                          # Architecture & Documentation Deliverables
-│   ├── architecture.md            # Detailed system architecture specification
-│   ├── state_machine.mmd          # LangGraph Mermaid state machine diagram
-│   ├── demo_script.md             # 5–6 minute live demonstration walkthrough
-│   └── assignment_checklist.md    # Assignment requirement verification matrix
+├── tests/                          # Comprehensive Automated Test Suite (Phase 6)
+│   ├── run_all_tests.py            # Master test runner with timing & exit codes
+│   ├── test_mcp_server.py          # Unit tests for MCP server tools, resources, sandbox
+│   ├── test_mcp_client.py          # Tests for MCP client (in_process & stdio IPC)
+│   ├── test_agent_mcp_integration.py # Integration tests for LangGraph StateGraph & nodes
+│   └── test_protocol_errors.py     # Negative tests (JSON-RPC -32601, bad paths, corrupt files)
 │
-├── tests/                         # Test Scenarios & End-to-End Flows
-│   └── conversation_flows.md      # 6 verified end-to-end conversation flows
+├── docs/                           # Architectural Documentation & Demo Deliverables
+│   ├── architecture.md             # Complete system architecture & protocol specification
+│   ├── demo_script.md              # 5–6 minute live demonstration walkthrough
+│   └── assignment_checklist.md     # Assignment requirement verification matrix
 │
-├── scratch/                       # Automated Test Suites (Phases 2 - 6)
-│   ├── test_phase2.py             # Intent Classifier & State schema tests (11/11 pass)
-│   ├── test_phase3.py             # RAG & Ranking Integration tests (5/5 pass)
-│   ├── test_phase4.py             # Agent Tools & Explainability tests (5/5 pass)
-│   ├── test_phase5.py             # LangGraph Workflow & Memory tests (8/8 pass)
-│   ├── test_phase6.py             # Multi-Round Screening tests (8/8 pass)
-│   └── test_all_phases.py         # Master test runner (37/37 pass)
+├── scratch/                        # Diagnostic Protocol & Wire Verification Scripts
+│   ├── test_phase4_protocol.py     # Live stdio JSON-RPC 2.0 wire protocol test
+│   └── test_phase5_agent.py        # Agent MCP integration verification script
 │
-├── data/                          # Dataset
-│   ├── job_descriptions/          # Sample job description specs
-│   └── selected_resumes/          # 50 PDF resumes across technical categories
-│
-└── chroma_db/                     # Persistent ChromaDB vector database
+└── data/                           # Sandboxed Resume Storage
+    └── selected_resumes/           # 50 curated resumes across 10 job categories
 ```
 
 ---
 
-## ⚙️ Setup & Installation
+## 🛠️ Setup & Installation
 
 ### 1. Prerequisites
-* Python 3.10+
-* Git
+* Python 3.10 - 3.12 (Tested on Python 3.12.4 Windows 64-bit).
+* Git.
 
-### 2. Clone Repository & Create Virtual Environment
-```bash
-git clone https://github.com/Siddhant20104111/resume-rag-job-matcher-agent.git
-cd resume-rag-job-matcher-agent
+### 2. Environment Setup
+```powershell
+# Clone the repository
+git clone https://github.com/Siddhant20104111/resume-rag-job-matcher-agent-mcp.git
+cd resume-rag-job-matcher-agent-mcp
 
-# Create virtual environment
-python -m venv venv
+# Create and activate virtual environment
+python -m venv venv_mcp
+.\venv_mcp\Scripts\activate
 
-# Activate virtual environment (Windows PowerShell)
-.\venv\Scripts\Activate.ps1
-
-# Activate virtual environment (Linux / macOS)
-source venv/bin/activate
-```
-
-### 3. Install Dependencies
-```bash
+# Install dependencies
 pip install -r requirements.txt
 ```
 
-### 4. Configure Environment Variables
-Copy `.env.example` to `.env`:
-```bash
-cp .env.example .env
-```
-Open `.env` and insert your OpenRouter API key:
+### 3. Configure API Key
+Create a `.env` file in the root directory:
 ```env
 OPENROUTER_API_KEY=your_openrouter_api_key_here
 ```
 
 ---
 
-## 🏃 Running the Application
+## 🧪 Running Automated Tests
 
-### 1. Launch Streamlit Web UI
-```bash
-streamlit run app.py
+Execute the comprehensive Phase 6 test suite (38 automated unit, integration, and protocol tests):
+```powershell
+# Run the master test runner
+.\venv_mcp\Scripts\python.exe tests/run_all_tests.py
+
+# Or run directly via pytest
+.\venv_mcp\Scripts\pytest.exe -v tests/
 ```
-Open your browser at `http://localhost:8501`.
 
-### 2. Run Automated Test Suite
-To run all 37 integration tests across Phases 2 through 6:
-```bash
-python scratch/test_all_phases.py
+### Verified Test Results
+```text
+tests/test_mcp_server.py             (13/13 PASSED)
+tests/test_mcp_client.py             (9/9 PASSED)
+tests/test_agent_mcp_integration.py  (10/10 PASSED)
+tests/test_protocol_errors.py        (6/6 PASSED)
+============================= 38 passed in 37.00s =============================
 ```
 
 ---
 
-## 💬 Example Conversational Queries
+## 💬 Running the Application
 
-1. **New Search**:
-   > `"Find Python developers with 3+ years experience in FastAPI and PostgreSQL."`
-2. **Side-by-Side Comparison**:
-   > `"Compare the top 3 candidates side by side."`
-3. **Ranking Explanation**:
-   > `"Why did the top candidate rank higher than the second candidate?"`
-4. **Requirement Refinement**:
-   > `"Actually, make Docker mandatory."`
-5. **Tailored Interview Questions**:
-   > `"Generate interview questions for the top candidate."`
-6. **Multi-Round Screening**:
-   > `"Run a full multi-round screening process on the top Python developer candidates."`
+Launch the Streamlit recruiter interface:
+```powershell
+.\venv_mcp\Scripts\streamlit.exe run app.py
+```
+
+### Sample Conversational Prompts to Try:
+* **Batch Ingestion**: `"Batch process 5 resumes into the system"`
+* **Watcher Query**: `"Check resume directory watcher status"`
+* **Candidate Search**: `"Find Senior Python Developers with 3+ years experience in FastAPI and Docker"`
+* **Candidate Comparison**: `"Compare candidate 0 and candidate 1 side by side"`
+* **Ranking Explanation**: `"Why did the top candidate rank higher than the second candidate?"`
+* **Multi-Round Screening**: `"Screen all candidates for Python Developer position"`
+* **Requirement Refinement**: `"Actually, make Docker mandatory"`
 
 ---
 
-## 🔮 Realistic System Limitations
+## 🎓 Viva & Interview Preparation Highlights
 
-1. **LLM Evidence Dependency**: OpenRouter LLM qualitative analysis relies on candidate resume text extracted during document ingestion. Incomplete resume text may result in unlisted skills being marked as unavailable.
-2. **Decision Support**: Final HIRE / NO-HIRE recommendations serve as executive decision support for recruiters and hiring managers, not autonomous hiring decisions.
-3. **OpenRouter Rate Limits**: Free tier model availability (`openrouter/free`) may occasionally experience latency or rate limits. The system automatically falls back to deterministic rule-based analysis if the API is temporarily unreachable.
+1. **What is MCP and why was it created?**  
+   The Model Context Protocol (MCP) is an open standard created by Anthropic to solve the fragmentation of custom LLM integrations. It standardizes how AI models discover and interact with tools, resources, and prompts across varied environments.
+2. **MCP vs Traditional REST APIs / Function Calling?**  
+   REST APIs require custom client-side parsing code for every service. Function calling defines JSON schemas but leaves transport, discovery, and state handling to ad-hoc logic. MCP standardizes the entire lifecycle over JSON-RPC 2.0 (`initialize`, `tools/list`, `resources/read`, `tools/call`) over standard transports (`stdio`, `SSE`).
+3. **Tools vs Resources in MCP?**  
+   - **Tools**: Dynamic, executable functions with side effects (`tools/call`) that return active results (e.g., `batch_process`, `watch_directory`).  
+   - **Resources**: Passive, read-only data sources (`resources/read`) addressed via URIs (`resume://catalog`, `resume://{category}/{filename}`) that feed context into the LLM without modifying system state.
+4. **How is security handled in your MCP server?**  
+   Through deterministic sandboxing: `validate_safe_path()` resolves all paths and strictly asserts they are descendants of `ALLOWED_DIRECTORIES` (`data/selected_resumes`). Any attempt to use `../` or absolute system paths triggers an immediate `PermissionError`.
