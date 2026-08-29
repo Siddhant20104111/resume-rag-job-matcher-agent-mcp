@@ -94,6 +94,9 @@ with st.sidebar:
     
     st.markdown("### ⚙️ System Configuration")
     st.info("""
+    - **Protocol**: Model Context Protocol (MCP v2.1.1)
+    - **MCP Server**: `filesystem_mcp_server.py`
+    - **Transport**: JSON-RPC 2.0 (`stdio`)
     - **LLM Provider**: OpenRouter (`openrouter/free`)
     - **Embeddings**: `all-MiniLM-L6-v2`
     - **Vector DB**: ChromaDB
@@ -123,29 +126,34 @@ with st.sidebar:
 
 
 # Main Interface Header
-st.markdown("<div class='main-header'>🤖 AI Resume Job Matcher & Recruiter Agent</div>", unsafe_allow_html=True)
-st.markdown("<div class='sub-header'>LangGraph-powered stateful agent with hybrid RAG retrieval, candidate ranking, explainability tools, and multi-round screening.</div>", unsafe_allow_html=True)
+st.markdown("<div class='main-header'>🤖 MCP Resume RAG Job Matcher Agent</div>", unsafe_allow_html=True)
+st.markdown("<div class='sub-header'>Model Context Protocol (MCP) + LangGraph stateful recruiter assistant with hybrid RAG, candidate comparison, and multi-round screening.</div>", unsafe_allow_html=True)
 
 
 # Quick Action Example Prompts
-st.markdown("##### ⚡ Quick Recruiter Actions")
-col_q1, col_q2, col_q3, col_q4, col_q5 = st.columns(5)
+st.markdown("##### ⚡ Quick Recruiter & MCP Actions")
+col_q1, col_q2, col_q3 = st.columns(3)
+col_q4, col_q5, col_q6 = st.columns(3)
 
 quick_prompt = None
 with col_q1:
     if st.button("🔍 Find Python Devs", use_container_width=True):
         quick_prompt = "Find Python developers with 3+ years experience in FastAPI and PostgreSQL."
 with col_q2:
-    if st.button("📊 Compare Top 3", use_container_width=True):
-        quick_prompt = "Compare the top 3 candidates side by side."
+    if st.button("📊 Compare Top 2", use_container_width=True):
+        quick_prompt = "Compare candidate 0 and candidate 1 side by side."
 with col_q3:
     if st.button("💡 Explain Ranking", use_container_width=True):
         quick_prompt = "Why did the top candidate rank higher than the second candidate?"
+
 with col_q4:
-    if st.button("🎯 Interview Questions", use_container_width=True):
-        quick_prompt = "Generate tailored interview questions for the top candidate."
+    if st.button("⚡ MCP Batch Process", use_container_width=True):
+        quick_prompt = "Batch process 5 resumes into the system"
 with col_q5:
-    if st.button("🏆 Full Screening", use_container_width=True):
+    if st.button("👁️ MCP Watcher Status", use_container_width=True):
+        quick_prompt = "Check resume directory watcher status"
+with col_q6:
+    if st.button("🏆 Full Screening Funnel", use_container_width=True):
         quick_prompt = "Run a full multi-round screening process on the top Python candidates."
 
 
@@ -188,9 +196,10 @@ if state:
     st.markdown("---")
     st.markdown("### 📋 Active Agent State & Candidate Analytics")
     
-    tab_candidates, tab_screening, tab_feedback, tab_debug = st.tabs([
+    tab_candidates, tab_screening, tab_mcp, tab_feedback, tab_debug = st.tabs([
         "👥 Candidate Shortlist", 
         "🏆 Multi-Round Screening", 
+        "⚡ MCP Protocol & Tools",
         "🔄 Human Feedback & Refinement",
         "🔍 Agent State Debugger"
     ])
@@ -278,7 +287,53 @@ if state:
                     st.markdown(f"**Interview Focus**: {', '.join(focus)}")
                 st.markdown("---")
 
-    # TAB 3: Human Feedback & Requirement Refinement
+    # TAB 3: MCP Protocol & Tools
+    with tab_mcp:
+        st.markdown("#### ⚡ Model Context Protocol (MCP) Capabilities")
+        st.caption("Active Server: `filesystem_mcp_server.py` | Transport: JSON-RPC 2.0 (`stdio`) | Client: `src/mcp_client.py`")
+        
+        m1, m2, m3 = st.columns(3)
+        with m1:
+            st.metric("Registered Tools", "6 Tools")
+        with m2:
+            st.metric("Static Resources", "1 (resume://catalog)")
+        with m3:
+            st.metric("Resource Templates", "1 (resume://{cat}/{file})")
+            
+        st.markdown("##### 🛠️ Registered MCP Tools")
+        t_col1, t_col2 = st.columns(2)
+        with t_col1:
+            st.info("""
+            **1. `read_resume(file_path)`**  
+            Safely extracts text and structured candidate metadata with path traversal defense.
+            
+            **2. `list_resumes(directory)`**  
+            Lists all 50 discoverable resumes categorized across departments.
+            
+            **3. `search_resumes_fs(query, max_results)`**  
+            High-speed keyword scanner across resumes stored on disk.
+            """)
+        with t_col2:
+            st.info("""
+            **4. `extract_resume_metadata(file_path)`**  
+            Extracts candidate name, contact info, skills, experience, and education.
+            
+            **5. `watch_directory(action, directory)`**  
+            Thread-safe live directory watcher powered by `watchdog`.
+            
+            **6. `batch_process(directory, max_files)`**  
+            Parallel document ingestion with per-file error isolation.
+            """)
+            
+        st.markdown("##### 📦 Active Resource Catalog (`resume://catalog`)")
+        try:
+            from src.mcp_client import get_mcp_client
+            cat = get_mcp_client().get_catalog()
+            st.success(f"Discovered **{cat.get('total_count', 50)}** total resumes in sandbox storage (`data/selected_resumes`).")
+        except Exception:
+            st.warning("Catalog resource available via MCP client.")
+
+    # TAB 4: Human Feedback & Requirement Refinement
     with tab_feedback:
         st.markdown("#### 🔄 Recruiter Human Feedback Loop")
         st.markdown("Provide feedback to refine requirements, add mandatory skills, or adjust experience weightings.")
