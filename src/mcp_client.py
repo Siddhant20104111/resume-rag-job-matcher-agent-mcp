@@ -18,6 +18,7 @@ Features:
 
 import os
 import sys
+import time
 import json
 import subprocess
 from pathlib import Path
@@ -243,12 +244,22 @@ class MCPClient:
     # Internal stdio JSON-RPC Subprocess Communication
     # -------------------------------------------------------------------------
 
+    def _get_best_python_executable(self) -> str:
+        """Finds the Python interpreter that has the mcp SDK installed."""
+        # 1. Prioritize workspace venv_mcp (Python 3.12 with mcp SDK v2.1.1)
+        mcp_venv_exe = PROJECT_ROOT / "venv_mcp" / "Scripts" / "python.exe"
+        if mcp_venv_exe.exists():
+            return str(mcp_venv_exe)
+
+        # 2. Fall back to current interpreter
+        return sys.executable
+
     def _ensure_stdio_proc(self):
         """Ensures the background MCP server subprocess is running for stdio mode."""
         if self._server_proc is None or self._server_proc.poll() is not None:
-            python_exe = sys.executable
+            python_exe = self._get_best_python_executable()
             self._server_proc = subprocess.Popen(
-                [python_exe, str(self.server_script)],
+                [python_exe, "-u", str(self.server_script)],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -256,6 +267,15 @@ class MCPClient:
                 encoding="utf-8",
                 bufsize=1
             )
+            # Give process a brief moment to initialize or fail
+            time.sleep(0.15)
+            if self._server_proc.poll() is not None:
+                err_msg = self._server_proc.stderr.read() if self._server_proc.stderr else ""
+                raise RuntimeError(
+                    f"MCP server subprocess exited immediately with code {self._server_proc.returncode} "
+                    f"using '{python_exe}'. Stderr: {err_msg}"
+                )
+
             # Perform initial handshake
             self._send_stdio_raw({
                 "jsonrpc": "2.0",
@@ -276,6 +296,12 @@ class MCPClient:
             })
 
     def _send_stdio_raw(self, msg: dict):
+        if self._server_proc is None or self._server_proc.poll() is not None:
+            err = self._server_proc.stderr.read() if (self._server_proc and self._server_proc.stderr) else ""
+            raise RuntimeError(
+                f"Cannot write to MCP server: Subprocess terminated with code "
+                f"{self._server_proc.returncode if self._server_proc else 'None'}. Error: {err}"
+            )
         line = json.dumps(msg) + "\n"
         self._server_proc.stdin.write(line)
         self._server_proc.stdin.flush()
